@@ -34,7 +34,7 @@ SAM3 批量自动标注
 
     person 不参与该过滤。
 
-11. 新增 CUDA 显存保护：
+11. CUDA 显存保护：
     - inference_mode
     - 每张图片结束后释放 Results
     - gc.collect()
@@ -42,6 +42,10 @@ SAM3 批量自动标注
     - CUDA OOM 自动清理并重试一次
     - 显存监控
     - expandable_segments
+
+12. 输出：
+    - 不输出任何普通日志
+    - 只显示 tqdm 处理进度条
 """
 
 # ============================================================
@@ -50,16 +54,6 @@ SAM3 批量自动标注
 
 import os
 
-# 减少长期运行过程中 CUDA 显存碎片问题
-#
-# 注意：
-# 必须在 torch 初始化 CUDA allocator 之前设置。
-#
-# 如果你是直接：
-#     python sam3_predict.py
-#
-# 那么这里设置最方便。
-#
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 
 
@@ -69,12 +63,40 @@ os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 
 import gc
 import traceback
+import contextlib
+import io
+
 from pathlib import Path
 
 import torch
 from PIL import Image
+from tqdm import tqdm
 
 from ultralytics.models.sam import SAM3SemanticPredictor
+
+
+# ============================================================
+# 静默输出工具
+# ============================================================
+
+
+@contextlib.contextmanager
+def suppress_output():
+    """
+    临时屏蔽 stdout / stderr。
+
+    用于屏蔽：
+    - Ultralytics 内部输出
+    - SAM3 模型加载输出
+    - 推理过程中的第三方库输出
+    """
+
+    stdout = io.StringIO()
+    stderr = io.StringIO()
+
+    with contextlib.redirect_stdout(stdout):
+        with contextlib.redirect_stderr(stderr):
+            yield
 
 
 # ============================================================
@@ -87,66 +109,27 @@ def cleanup_cuda_memory(
 ):
     """
     清理 Python 垃圾对象以及 PyTorch CUDA Cache。
-
-    注意：
-    torch.cuda.empty_cache() 不会删除仍然被 Python 引用的 Tensor。
-
-    所以这里先：
-        gc.collect()
-
-    再：
-        torch.cuda.empty_cache()
     """
 
-    if reason:
-        print(f"[GPU] 开始清理显存：{reason}")
-
-    # --------------------------------------------------------
-    # Python GC
-    # --------------------------------------------------------
-
     gc.collect()
-
-    # --------------------------------------------------------
-    # PyTorch CUDA Cache
-    # --------------------------------------------------------
 
     if torch.cuda.is_available():
 
         torch.cuda.empty_cache()
-
-        # ----------------------------------------------------
-        # synchronize
-        #
-        # 确保之前的 CUDA 操作完成。
-        # ----------------------------------------------------
 
         try:
             torch.cuda.synchronize()
         except Exception:
             pass
 
-    if reason:
-        print_gpu_memory(prefix="清理完成")
-
 
 def print_gpu_memory(
     prefix="",
 ):
     """
-    打印当前 GPU 显存状态。
+    保留原有函数，但不再打印任何信息。
 
-    allocated：
-        当前仍然被 PyTorch Tensor 使用的显存。
-
-    reserved：
-        PyTorch CUDA allocator 从 GPU 申请并保留的显存。
-
-    reserved - allocated：
-        当前 allocator 缓存但暂未使用的显存。
-
-    max_allocated：
-        当前进程历史最大 allocated。
+    保持原有代码结构和调用关系不变。
     """
 
     if not torch.cuda.is_available():
@@ -167,19 +150,19 @@ def print_gpu_memory(
 
         cached = reserved - allocated
 
-        print(
-            f"[GPU] {prefix} | "
-            f"allocated={allocated:.2f} GB | "
-            f"reserved={reserved:.2f} GB | "
-            f"cached={cached:.2f} GB | "
-            f"free={free:.2f} GB | "
-            f"total={total:.2f} GB | "
-            f"max_allocated={max_allocated:.2f} GB"
+        # 保留计算逻辑，但不输出
+        _ = (
+            allocated,
+            reserved,
+            cached,
+            free,
+            total,
+            max_allocated,
+            prefix,
         )
 
-    except Exception as e:
-
-        print(f"[GPU] 获取显存信息失败：{e}")
+    except Exception:
+        pass
 
 
 def reset_gpu_peak_memory():
@@ -204,10 +187,6 @@ def reset_gpu_peak_memory():
 def create_predictor():
     """
     创建 SAM3 Semantic Predictor。
-
-    注意：
-    bpe_path 不能直接放进 overrides，
-    否则 Ultralytics get_cfg() 会认为它是非法 YOLO 参数。
     """
 
     overrides = {
@@ -218,7 +197,9 @@ def create_predictor():
         "save": False,
     }
 
-    predictor = SAM3SemanticPredictor(overrides=overrides)
+    with suppress_output():
+
+        predictor = SAM3SemanticPredictor(overrides=overrides)
 
     # 必须单独设置
     predictor.bpe_path = BPE_PATH
@@ -236,27 +217,13 @@ def warmup_predictor(
 ):
     """
     提前加载 SAM3 模型。
-
-    SAM3SemanticPredictor 本身是 lazy loading，
-    真正的模型通常在 set_image() 时才 setup_model()。
-
-    这里主动调用 setup_model()，
-    确保整个批处理过程中只加载一次模型。
     """
 
-    print("=" * 80)
-    print("[INFO] 正在加载 SAM3 模型...")
-    print(f"[INFO] MODEL_PATH: {MODEL_PATH}")
-    print(f"[INFO] BPE_PATH:   {BPE_PATH}")
-    print("=" * 80)
+    with suppress_output():
 
-    predictor.setup_model()
-
-    print("[INFO] SAM3 模型加载完成")
+        predictor.setup_model()
 
     print_gpu_memory(prefix="模型加载完成")
-
-    print("=" * 80)
 
 
 # ============================================================
@@ -267,8 +234,6 @@ def warmup_predictor(
 def load_image_paths():
     """
     从 total_images_path_info.txt 中读取所有图片路径。
-
-    每行一个图片路径。
 
     自动：
     - 去除空行
@@ -307,8 +272,6 @@ def load_image_paths():
 def load_existing_label_paths():
     """
     从 info 文件中读取已经记录过的 Label 路径。
-
-    返回 set，用于快速判断。
     """
 
     existing_paths = set()
@@ -324,14 +287,6 @@ def load_existing_label_paths():
 
             if not path:
                 continue
-
-            # ------------------------------------------------
-            # 兼容：
-            #
-            # /xxx/xxx.txt:person,rug or carpet
-            #
-            # 判断是否已经存在时，只取 ":" 前面的 Label 路径
-            # ------------------------------------------------
 
             label_path = path.split(":", 1)[0].strip()
 
@@ -368,9 +323,6 @@ def get_image_size(
 ):
     """
     获取图片原始尺寸。
-
-    优先使用 SAM3 result.orig_shape。
-    如果没有，则使用 PIL。
     """
 
     if result is not None:
@@ -412,27 +364,18 @@ def should_filter_target(
 
     prompt = TEXT_PROMPTS[class_id]
 
-    # --------------------------------------------------------
     # 不属于需要过滤的目标
-    # --------------------------------------------------------
-
     if prompt not in FILTER_PROMPTS:
         return False
 
-    # --------------------------------------------------------
     # Polygon 无效
-    # --------------------------------------------------------
-
     if polygon is None:
         return False
 
     if len(polygon) < 3:
         return False
 
-    # --------------------------------------------------------
     # 提取 y
-    # --------------------------------------------------------
-
     y_values = []
 
     for point in polygon:
@@ -450,39 +393,18 @@ def should_filter_target(
     if not y_values:
         return False
 
-    # --------------------------------------------------------
     # y_min / y_max
-    # --------------------------------------------------------
-
     y_min = min(y_values)
     y_max = max(y_values)
 
-    # --------------------------------------------------------
     # Mask 中心
-    # --------------------------------------------------------
-
     mask_y_center = (y_min + y_max) / 2.0
 
-    # --------------------------------------------------------
     # Image 中心
-    # --------------------------------------------------------
-
     image_y_center = image_height / 2.0
 
-    # --------------------------------------------------------
     # 判断
-    # --------------------------------------------------------
-
     if mask_y_center < image_y_center:
-
-        print("[FILTER] 过滤目标：" f"{prompt}")
-
-        print(
-            f"[FILTER] y_min={y_min:.2f}, "
-            f"y_max={y_max:.2f}, "
-            f"mask_y_center={mask_y_center:.2f}, "
-            f"image_y_center={image_y_center:.2f}"
-        )
 
         return True
 
@@ -500,13 +422,8 @@ def masks_to_yolo_labels(
     image_height,
 ):
     """
-    将 SAM3 segmentation mask 转换成 YOLO Segmentation 格式。
-
-    YOLO Segmentation：
-
-        class_id x1 y1 x2 y2 x3 y3 ...
-
-    坐标归一化到 0 ~ 1。
+    将 SAM3 segmentation mask
+    转换成 YOLO Segmentation 格式。
     """
 
     labels = []
@@ -649,10 +566,7 @@ def get_detected_prompts(
 
         class_id = int(class_id)
 
-        # ----------------------------------------------------
         # 结构过滤
-        # ----------------------------------------------------
-
         if should_filter_target(
             polygon=polygon,
             class_id=class_id,
@@ -687,20 +601,15 @@ def run_sam3_inference(
 ):
     """
     执行一次 SAM3 推理。
-
-    使用 inference_mode，确保不会建立 autograd graph。
     """
 
-    predictor.set_image(str(image_path))
+    with suppress_output():
 
-    # --------------------------------------------------------
-    # 关键：
-    # inference_mode 比 no_grad 更适合纯推理场景。
-    # --------------------------------------------------------
+        predictor.set_image(str(image_path))
 
-    with torch.inference_mode():
+        with torch.inference_mode():
 
-        results = predictor(text=TEXT_PROMPTS)
+            results = predictor(text=TEXT_PROMPTS)
 
     return results
 
@@ -720,7 +629,9 @@ def process_one_image(
 
     返回：
 
-        label_path, detected_prompts, status
+        label_path,
+        detected_prompts,
+        status
 
     status：
 
@@ -736,8 +647,6 @@ def process_one_image(
 
         if not image_path.exists():
 
-            print(f"[WARNING] 图片不存在：" f"{image_path}")
-
             return (None, [], "failed")
 
         label_path = get_label_path(image_path)
@@ -750,21 +659,15 @@ def process_one_image(
 
             if label_path.exists():
 
-                print(f"[SKIP] Label 已存在：" f"{label_path}")
-
                 return (label_path, [], "skip")
 
             if str(label_path) in existing_label_paths:
-
-                print(f"[SKIP] Info 中已存在记录：" f"{label_path}")
 
                 return (label_path, [], "skip")
 
         # ----------------------------------------------------
         # SAM3 推理
         # ----------------------------------------------------
-
-        print(f"\n[PROCESS] {image_path}")
 
         results = run_sam3_inference(
             predictor=predictor,
@@ -776,8 +679,6 @@ def process_one_image(
         # ----------------------------------------------------
 
         if results is None:
-
-            print("[INFO] SAM3 没有返回结果")
 
             return (None, [], "no_target")
 
@@ -799,7 +700,7 @@ def process_one_image(
 
         for result in results:
 
-            image_width, image_height = get_image_size(image_path, result)
+            (image_width, image_height) = get_image_size(image_path, result)
 
             labels = masks_to_yolo_labels(
                 result=result,
@@ -824,13 +725,6 @@ def process_one_image(
         # 立即删除 SAM3 Results
         # ----------------------------------------------------
 
-        # 注意：
-        # 这里非常重要。
-        #
-        # 后面已经不再需要 results，
-        # 所以不要让它继续存活到函数末尾。
-        #
-
         del results
         results = None
 
@@ -839,10 +733,6 @@ def process_one_image(
         # ----------------------------------------------------
 
         if not all_labels:
-
-            print(f"[INFO] 没有有效目标：" f"{image_path}")
-
-            print("[INFO] SAM3 检测目标可能全部" "被结构筛选规则过滤")
 
             return (None, [], "no_target")
 
@@ -858,62 +748,24 @@ def process_one_image(
 
             f.write("\n")
 
-        print(f"[SUCCESS] Label 已生成：" f"{label_path}")
-
-        print(f"[SUCCESS] 有效检测目标数量：" f"{len(all_labels)}")
-
-        print(f"[SUCCESS] 有效 Prompt：" f"{all_detected_prompts}")
-
         return (label_path, all_detected_prompts, "success")
 
     except torch.cuda.OutOfMemoryError:
 
-        # ----------------------------------------------------
-        # CUDA OOM
-        # ----------------------------------------------------
-
-        print("\n[CUDA OOM] 当前图片推理发生显存不足：" f"{image_path}")
-
-        print_gpu_memory(prefix="OOM 发生时")
-
-        # ----------------------------------------------------
-        # 删除当前 Results
-        # ----------------------------------------------------
-
         results = None
-
-        # ----------------------------------------------------
-        # 清理 CUDA Cache
-        # ----------------------------------------------------
 
         cleanup_cuda_memory(reason="CUDA OOM")
 
-        # ----------------------------------------------------
-        # 不在这里直接重试。
-        #
-        # 由 main() 决定是否重试，
-        # 避免 process_one_image 内部无限重试。
-        # ----------------------------------------------------
-
         return (None, [], "cuda_oom")
 
-    except Exception as e:
+    except Exception:
 
-        print(f"\n[ERROR] 处理失败：" f"{image_path}")
-
-        print(f"[ERROR] {type(e).__name__}: {e}")
-
-        traceback.print_exc()
+        # 不再输出 traceback
+        results = None
 
         return (None, [], "failed")
 
     finally:
-
-        # ----------------------------------------------------
-        # 无论成功、失败还是异常：
-        #
-        # 都主动清理 Python 临时对象。
-        # ----------------------------------------------------
 
         results = None
 
@@ -950,15 +802,7 @@ def process_one_image_with_retry(
 
         if attempt > 0:
 
-            print("\n" + "=" * 80)
-
-            print(f"[RETRY] CUDA OOM 后重新尝试：" f"{image_path}")
-
-            print(f"[RETRY] 第 {attempt} 次重试")
-
-            print("=" * 80)
-
-            cleanup_cuda_memory(reason=f"第 {attempt} 次 OOM 重试前")
+            cleanup_cuda_memory(reason=(f"第 {attempt} 次 OOM 重试前"))
 
         (label_path, detected_prompts, status) = process_one_image(
             predictor=predictor,
@@ -978,15 +822,11 @@ def process_one_image_with_retry(
         # OOM
         # ----------------------------------------------------
 
-        print(f"[OOM] 第 {attempt + 1} 次推理 OOM")
-
         cleanup_cuda_memory(reason="OOM 后清理")
 
     # --------------------------------------------------------
     # 所有重试都失败
     # --------------------------------------------------------
-
-    print(f"[ERROR] CUDA OOM 重试仍然失败：" f"{image_path}")
 
     return (None, [], "failed")
 
@@ -998,45 +838,6 @@ def process_one_image_with_retry(
 
 def main():
 
-    print("\n")
-    print("=" * 80)
-    print("SAM3 批量自动标注")
-    print("=" * 80)
-
-    print(f"[INFO] 图片列表：" f"{TOTAL_IMAGES_INFO}")
-
-    print(f"[INFO] Prompt：" f"{TEXT_PROMPTS}")
-
-    print(f"[INFO] Label 目录：" f"{LABEL_OUTPUT_DIR}")
-
-    print(f"[INFO] Info 文件：" f"{INFO_OUTPUT_FILE}")
-
-    print(f"[INFO] SKIP_EXISTING_LABEL：" f"{SKIP_EXISTING_LABEL}")
-
-    print("=" * 80)
-
-    # --------------------------------------------------------
-    # 显存配置
-    # --------------------------------------------------------
-
-    print("[INFO] CUDA allocator：" f"{os.environ.get('PYTORCH_CUDA_ALLOC_CONF')}")
-
-    print("=" * 80)
-
-    # --------------------------------------------------------
-    # 结构筛选规则
-    # --------------------------------------------------------
-
-    print("[INFO] 目标结构筛选：")
-
-    print("[INFO] FILTER_PROMPTS：" f"{list(FILTER_PROMPTS)}")
-
-    print("[INFO] 筛选条件：" "(y_min + y_max) / 2 < image_height / 2")
-
-    print("[INFO] 满足条件的目标将被过滤")
-
-    print("=" * 80)
-
     # --------------------------------------------------------
     # 读取图片路径
     # --------------------------------------------------------
@@ -1045,12 +846,7 @@ def main():
 
     total_count = len(image_paths)
 
-    print(f"[INFO] 共读取 {total_count} 张图片")
-
     if total_count == 0:
-
-        print("[WARNING] 没有需要处理的图片")
-
         return
 
     # --------------------------------------------------------
@@ -1064,8 +860,6 @@ def main():
     # --------------------------------------------------------
 
     existing_label_paths = load_existing_label_paths()
-
-    print(f"[INFO] Info 文件中已有 " f"{len(existing_label_paths)} 条记录")
 
     # --------------------------------------------------------
     # 创建 SAM3 Predictor
@@ -1094,121 +888,86 @@ def main():
 
     with INFO_OUTPUT_FILE.open("a", encoding="utf-8") as info_file:
 
-        # ----------------------------------------------------
-        # 顺序处理
-        # ----------------------------------------------------
+        # ====================================================
+        # 唯一终端输出：进度条
+        # ====================================================
 
-        for index, image_path in enumerate(image_paths, start=1):
-
-            print("\n")
-            print("-" * 80)
-
-            print(f"[{index}/{total_count}] " f"开始处理")
-
-            print(f"[IMAGE] {image_path}")
+        with tqdm(
+            total=total_count,
+            desc="SAM3 Auto Label",
+            unit="img",
+            dynamic_ncols=True,
+        ) as progress_bar:
 
             # ------------------------------------------------
-            # 每隔 100 张打印一次显存
+            # 顺序处理
             # ------------------------------------------------
 
-            if index % 100 == 0:
+            for index, image_path in enumerate(image_paths, start=1):
 
-                print_gpu_memory(prefix=f"处理 {index} 张之后")
+                # --------------------------------------------
+                # 单张图片处理
+                # --------------------------------------------
 
-            # ------------------------------------------------
-            # 单张图片处理
-            # ------------------------------------------------
+                (label_path, detected_prompts, status) = process_one_image_with_retry(
+                    predictor=predictor,
+                    image_path=image_path,
+                    existing_label_paths=(existing_label_paths),
+                    max_retries=1,
+                )
 
-            (label_path, detected_prompts, status) = process_one_image_with_retry(
-                predictor=predictor,
-                image_path=image_path,
-                existing_label_paths=(existing_label_paths),
-                max_retries=1,
-            )
+                # --------------------------------------------
+                # 成功
+                # --------------------------------------------
 
-            # ------------------------------------------------
-            # 成功
-            # ------------------------------------------------
+                if status == "success":
 
-            if status == "success":
+                    success_count += 1
 
-                success_count += 1
+                    prompt_info = ",".join(detected_prompts)
 
-                prompt_info = ",".join(detected_prompts)
+                    info_file.write(f"{label_path}:" f"{prompt_info}\n")
 
-                info_file.write(f"{label_path}:{prompt_info}\n")
+                    info_file.flush()
 
-                info_file.flush()
+                    existing_label_paths.add(str(label_path))
 
-                existing_label_paths.add(str(label_path))
+                # --------------------------------------------
+                # 已存在
+                # --------------------------------------------
 
-            # ------------------------------------------------
-            # 已存在
-            # ------------------------------------------------
+                elif status == "skip":
 
-            elif status == "skip":
+                    skip_count += 1
 
-                skip_count += 1
+                # --------------------------------------------
+                # 无有效目标
+                # --------------------------------------------
 
-            # ------------------------------------------------
-            # 无有效目标
-            # ------------------------------------------------
+                elif status == "no_target":
 
-            elif status == "no_target":
+                    no_target_count += 1
 
-                no_target_count += 1
+                # --------------------------------------------
+                # 失败
+                # --------------------------------------------
 
-            # ------------------------------------------------
-            # 失败
-            # ------------------------------------------------
+                elif status == "failed":
 
-            elif status == "failed":
+                    failed_count += 1
 
-                failed_count += 1
+                # --------------------------------------------
+                # 更新进度条
+                # --------------------------------------------
 
-            # ------------------------------------------------
-            # 当前进度
-            # ------------------------------------------------
+                progress_bar.update(1)
 
-            processed_count = (
-                success_count + skip_count + no_target_count + failed_count
-            )
-
-            print(
-                f"[PROGRESS] "
-                f"{processed_count}/{total_count} | "
-                f"success={success_count}, "
-                f"skip={skip_count}, "
-                f"no_target={no_target_count}, "
-                f"failed={failed_count}"
-            )
-
-    # ========================================================
-    # 最终统计
-    # ========================================================
-
-    print("\n")
-    print("=" * 80)
-    print("SAM3 批量自动标注完成")
-    print("=" * 80)
-
-    print(f"[RESULT] 总图片数：" f"{total_count}")
-
-    print(f"[RESULT] 成功生成 Label：" f"{success_count}")
-
-    print(f"[RESULT] 已存在跳过：" f"{skip_count}")
-
-    print(f"[RESULT] 无有效目标：" f"{no_target_count}")
-
-    print(f"[RESULT] 处理失败：" f"{failed_count}")
-
-    print("-" * 80)
-
-    print(f"[RESULT] Label 目录：" f"{LABEL_OUTPUT_DIR}")
-
-    print(f"[RESULT] Info 文件：" f"{INFO_OUTPUT_FILE}")
-
-    print("=" * 80)
+                progress_bar.set_postfix(
+                    success=success_count,
+                    skip=skip_count,
+                    no_target=no_target_count,
+                    failed=failed_count,
+                )
 
 
 # ============================================================
@@ -1221,7 +980,8 @@ MODEL_PATH = "/data/Sam3-yolo-distill-ultralytics/" "Sam3-yolo-distill/models/sa
 # SAM3 BPE tokenizer
 BPE_PATH = (
     "/data/Sam3-yolo-distill-ultralytics/"
-    "Sam3-yolo-distill/models/bpe_simple_vocab_16e6.txt.gz"
+    "Sam3-yolo-distill/models/"
+    "bpe_simple_vocab_16e6.txt.gz"
 )
 
 # 图片路径列表
@@ -1229,35 +989,51 @@ TOTAL_IMAGES_INFO = Path(
     "/data/database/aws_origin_sample/images/" "total_images_path_info.txt"
 )
 
+
 # ============================================================
 # 文本 Prompt
 # ============================================================
 
+# TEXT_PROMPTS = [
+#     "person",
+#     "rug or carpet",
+#     "Cables or wires on the ground",
+#     "Plastic sheets or plastic bags on the ground",
+#     "Liquid stains on the ground",
+# ]
+
+# 玻璃窗、玻璃门检测
 TEXT_PROMPTS = [
-    "person",
-    "rug or carpet",
-    "Cables or wires on the ground",
-    "Plastic sheets or plastic bags on the ground",
-    "Liquid stains on the ground",
+    "window with glass",
+    "door with glass"
 ]
+
 
 # 是否跳过已经存在的 Label
 SKIP_EXISTING_LABEL = True
 
+
+# ============================================================
 # SAM3 confidence
+# ============================================================
+
 """
-0.25 → 当前
+0.25 → 原始
 0.35 → 比较温和
-0.40 → 可以重点测试
+0.40 → 当前
 0.50 → 比较严格
 0.60 → 非常严格
 """
+
 CONF = 0.40
 
 
 # ============================================================
 # 需要进行目标结构筛选的 Prompt
-# 以下目标用于过滤，目标只出现在图片上半部分的 Mask 将被过滤掉。
+#
+# 以下目标用于过滤：
+# 目标只出现在图片上半部分的 Mask
+# 将被过滤掉。
 # ============================================================
 
 FILTER_PROMPTS = {
