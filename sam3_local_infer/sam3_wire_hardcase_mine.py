@@ -6,11 +6,20 @@ SAM3 vs 设备端 wire_detection 样本 Hardcase 挖掘
 
 目录结构约定（设备端 AI 预测落盘）：
   wire_detection/
-    {device_sn}/
-      {YYYYMMDD}/
-        exist/   # 设备高置信正样本
-        middle/  # 设备犹豫样本
-        null/    # 设备负样本
+    date_YYYYMMDD/          # 批次日期父目录，便于数据管理
+      {device_sn}/
+        {YYYYMMDD}/         # 设备采集日期
+          exist/            # 设备高置信正样本
+          middle/           # 设备犹豫样本
+          null/             # 设备负样本
+
+  输出结构：
+  wire_detection_sam3_hardcases/
+    date_YYYYMMDD/
+      hardcases/
+      sam3_labels/
+      hardcase_manifest.csv
+      summary.json
 
   文件名：
     {timestamp}_{device_sn}_wire_detect_{exist|middle|null}_{conf}.jpg
@@ -76,6 +85,9 @@ DEVICE_FILENAME_RE = re.compile(
 
 VALID_DEVICE_LABELS = {"exist", "middle", "null"}
 
+# 批次日期父目录：date_YYYYMMDD
+BATCH_DATE_DIR_RE = re.compile(r"^date_\d{8}$", re.IGNORECASE)
+
 # 对这些 Prompt，Mask 纵向中心落在图上半部分时过滤
 FILTER_PROMPTS = {
     "rug or carpet",
@@ -139,18 +151,54 @@ def create_predictor():
 # 样本解析
 # ============================================================
 
+def resolve_batch_dirs():
+    """
+    根据 BATCH_DATE 解析本批次输入/输出目录。
+
+    - BATCH_DATE 形如 date_20261201
+    - 输入：DATA_ROOT / BATCH_DATE
+    - 输出：OUTPUT_ROOT / BATCH_DATE
+    """
+    batch_date = str(BATCH_DATE).strip()
+    if not BATCH_DATE_DIR_RE.match(batch_date):
+        raise ValueError(
+            f"BATCH_DATE 格式不正确：{batch_date}，应为 date_YYYYMMDD"
+        )
+
+    image_dir = (DATA_ROOT / batch_date).expanduser().resolve()
+    output_dir = (OUTPUT_ROOT / batch_date).expanduser().resolve()
+    return batch_date, image_dir, output_dir
+
+
 def parse_device_sample(image_path, root_dir):
     """
     解析设备端样本元信息。
+
+    期望相对路径：
+      {device_sn}/{YYYYMMDD}/{exist|middle|null}/{filename}
 
     优先用路径中的 exist/middle/null 目录，再用文件名中的 label/conf 兜底。
     """
     rel = image_path.relative_to(root_dir)
     parts = rel.parts
 
-    device_sn = parts[0] if len(parts) >= 1 else ""
-    date_str = parts[1] if len(parts) >= 2 else ""
-    path_label = parts[2].lower() if len(parts) >= 3 else ""
+    path_label = ""
+    label_idx = None
+    for idx, part in enumerate(parts):
+        if part.lower() in VALID_DEVICE_LABELS:
+            path_label = part.lower()
+            label_idx = idx
+            break
+
+    device_sn = ""
+    date_str = ""
+    if label_idx is not None and label_idx >= 2:
+        device_sn = parts[label_idx - 2]
+        date_str = parts[label_idx - 1]
+    elif len(parts) >= 3:
+        device_sn = parts[0]
+        date_str = parts[1]
+        path_label = parts[2].lower()
 
     match = DEVICE_FILENAME_RE.match(image_path.name)
     file_label = ""
@@ -187,14 +235,14 @@ def parse_device_sample(image_path, root_dir):
     }
 
 
-def collect_device_samples(image_dir):
+def collect_device_samples(image_dir, output_dir):
     """收集并解析设备端样本；可按桶过滤 / 限额。"""
     if not image_dir.exists():
         raise FileNotFoundError(f"输入图像文件夹不存在：{image_dir}")
     if not image_dir.is_dir():
         raise NotADirectoryError(f"输入路径不是文件夹：{image_dir}")
 
-    output_root = OUTPUT_DIR.expanduser().resolve()
+    output_root = output_dir.expanduser().resolve()
     exclude_dirs = {
         (output_root / "hardcases").resolve(),
         (output_root / "sam3_labels").resolve(),
@@ -431,7 +479,7 @@ def write_text_lines(path, lines):
             f.write("\n")
 
 
-def save_hardcase_bundle(meta, sam3_labels, hardcase_type):
+def save_hardcase_bundle(meta, sam3_labels, hardcase_type, output_dir):
     """
     保存 hardcase：
       1) 复制原图
@@ -440,7 +488,7 @@ def save_hardcase_bundle(meta, sam3_labels, hardcase_type):
     """
     rel = Path(meta["rel_path"])
     hardcase_img = (
-        OUTPUT_DIR.expanduser()
+        output_dir.expanduser()
         / "hardcases"
         / hardcase_type
         / rel
@@ -471,9 +519,9 @@ def save_hardcase_bundle(meta, sam3_labels, hardcase_type):
     }
 
 
-def sam3_label_cache_path(meta):
+def sam3_label_cache_path(meta, output_dir):
     return (
-        OUTPUT_DIR.expanduser()
+        output_dir.expanduser()
         / "sam3_labels"
         / Path(meta["rel_path"])
     ).with_suffix(".txt")
@@ -484,13 +532,12 @@ def sam3_label_cache_path(meta):
 # ============================================================
 
 def main():
-    image_dir = IMAGE_DIR.expanduser().resolve()
-    output_dir = OUTPUT_DIR.expanduser().resolve()
+    batch_date, image_dir, output_dir = resolve_batch_dirs()
     output_dir.mkdir(parents=True, exist_ok=True)
     (output_dir / "hardcases").mkdir(parents=True, exist_ok=True)
     (output_dir / "sam3_labels").mkdir(parents=True, exist_ok=True)
 
-    samples = collect_device_samples(image_dir)
+    samples = collect_device_samples(image_dir, output_dir)
     total_count = len(samples)
     if total_count == 0:
         print(f"未找到可处理样本：{image_dir}")
@@ -502,6 +549,7 @@ def main():
             bucket_counts.get(sample["device_label"], 0) + 1
         )
 
+    print(f"批次目录：{batch_date}")
     print(f"输入目录：{image_dir}")
     print(f"输出目录：{output_dir}")
     print(f"待处理样本：{total_count}")
@@ -535,7 +583,7 @@ def main():
         dynamic_ncols=True,
     ) as progress_bar:
         for meta in samples:
-            cache_path = sam3_label_cache_path(meta)
+            cache_path = sam3_label_cache_path(meta, output_dir)
 
             reused_cache = False
             if SKIP_EXISTING_SAM3_LABEL and cache_path.exists():
@@ -608,6 +656,7 @@ def main():
                     meta=meta,
                     sam3_labels=sam3_labels,
                     hardcase_type=hardcase_type,
+                    output_dir=output_dir,
                 )
                 row.update(saved)
                 stats["hardcase"] += 1
@@ -638,6 +687,7 @@ def main():
             writer.writerows(failed_rows)
 
     summary = {
+        "batch_date": batch_date,
         "image_dir": str(image_dir),
         "output_dir": str(output_dir),
         "total": total_count,
@@ -653,6 +703,7 @@ def main():
         json.dump(summary, f, ensure_ascii=False, indent=2)
 
     print("\n========== Hardcase 挖掘完成 ==========")
+    print(f"批次目录：{batch_date}")
     print(f"样本总数：{total_count}")
     print(f"SAM3 有目标：{stats['success']}")
     print(f"SAM3 无目标：{stats['no_target']}")
@@ -670,16 +721,19 @@ def main():
 # 配置：通常只需要修改这一部分
 # ============================================================
 
-# 设备端 wire_detection 根目录
-IMAGE_DIR = Path(
+# 设备端 wire_detection 根目录（其下按 date_YYYYMMDD 分批）
+DATA_ROOT = Path(
     "/data/database/aws_origin_sample/images/wire_detection"
 )
 
-# 输出根目录
-OUTPUT_DIR = Path(
+# hardcase 输出根目录（其下同样按 date_YYYYMMDD 分批）
+OUTPUT_ROOT = Path(
     "/data/database/aws_origin_sample/images/"
     "wire_detection_sam3_hardcases"
 )
+
+# 当前处理批次；切换新数据时只改这里
+BATCH_DATE = "date_20261201"
 
 # 文本 Prompt：类别 ID 按列表顺序从 0 开始
 # TEXT_PROMPTS = [

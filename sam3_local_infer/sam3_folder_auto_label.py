@@ -500,7 +500,7 @@ def main():
 # ============================================================
 
 # 待标注图像文件夹
-ORIGIN_DIR = Path("/data/database/glassobstacleDetection/baidu_glassobstacle_images_3")
+ORIGIN_DIR = Path("/data/database/glassobstacleDetection/baidu_glassobstacle_images_2")
 
 IMAGE_DIR = ORIGIN_DIR / "images"
 # 标注文件输出目录
