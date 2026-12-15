@@ -5,7 +5,8 @@
 阶段 1：SAM3 一次推理获取 TEXT_PROMPTS 中全部目标
 
 - 每张图只做一次 set_image，一次 predictor(text=全部待跑 Prompt)。
-- 结果按“图像 + Prompt”缓存到 sam3_predictions.jsonl（原始多边形 + 置信度）：
+- 结果写入共享的 --sam3-dir（默认：--out-dir 父目录/sam3/），多个 pt 任务可复用。
+- 按“图像 + Prompt”缓存到 sam3_predictions.jsonl（原始多边形 + 置信度）：
     * 断点续跑：已完成的图像/Prompt 自动跳过；
     * 以后新增 Prompt，只补跑新增的 Prompt；
     * 调低 SAM3_CONF 时，只重跑受影响的 Prompt；
@@ -271,15 +272,15 @@ def export_views(samples, cache, output_dir):
 
 def main():
     cfg.apply_cli()
-    batch_date, image_dir, output_dir = hc.resolve_batch_dirs()
-    output_dir.mkdir(parents=True, exist_ok=True)
+    batch_date, image_dir, output_dir, sam3_dir = hc.resolve_batch_dirs()
+    sam3_dir.mkdir(parents=True, exist_ok=True)
 
     samples = hc.collect_samples(image_dir)
     if not samples:
         print(f"未找到可处理样本：{image_dir}")
         return
 
-    cache_path = hc.sam3_cache_path(output_dir)
+    cache_path = hc.sam3_cache_path(sam3_dir)
     cache, cache_meta = hc.load_jsonl(cache_path)
     hc.check_cache_source(cache_meta, image_dir, cache_path)
 
@@ -291,7 +292,8 @@ def main():
 
     print(f"[阶段1 SAM3] 批次：{batch_date}")
     print(f"输入：{image_dir}")
-    print(f"输出：{output_dir}")
+    print(f"SAM3 共享目录：{sam3_dir}")
+    print(f"任务输出目录（本阶段不用）：{output_dir}")
     print(f"样本：{len(samples)}，需要推理：{len(todo)}，已缓存：{len(samples) - len(todo)}")
     for line in cfg.describe():
         print(line)
@@ -343,15 +345,26 @@ def main():
         cleanup_cuda_memory()
 
     if failed_rows:
-        hc.write_text(output_dir / "sam3_failed.txt", "\n".join(failed_rows) + "\n")
+        hc.write_text(sam3_dir / "sam3_failed.txt", "\n".join(failed_rows) + "\n")
 
-    with_target, total = export_views(samples, cache, output_dir)
+    # 无新推理时跳过全量重写标签（上万张会很慢）；需要刷新时删除 sam3_prompt_stats.json 再跑
+    stats_path = sam3_dir / "sam3_prompt_stats.json"
+    if todo or not stats_path.exists():
+        with_target, total = export_views(samples, cache, sam3_dir)
+    else:
+        total = sum(1 for s in samples if s["rel"] in cache)
+        with_target = sum(
+            1
+            for s in samples
+            if s["rel"] in cache and any(True for _ in valid_instances(cache[s["rel"]]))
+        )
+        print(f"无新推理，跳过重新导出标签/统计（已有 {stats_path.name}）。")
 
     print("\n========== 阶段1 完成 ==========")
     print(f"本次推理成功：{stats['ok']}，失败：{stats['failed']}")
     print(f"缓存中图像：{total}，其中有目标：{with_target}")
     print(f"缓存：{cache_path}")
-    print(f"目标信息文件：{output_dir / 'sam3_target_info.txt'}")
+    print(f"目标信息文件：{sam3_dir / 'sam3_target_info.txt'}")
 
 
 if __name__ == "__main__":

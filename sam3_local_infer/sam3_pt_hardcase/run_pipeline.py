@@ -33,8 +33,9 @@ SAM3 + 本地 pt 模型 共同推理 -> pt 模型 hardcase 样本集（一键入
         --prompts ... --pt-model wire.pt
 
     # 任意图像文件夹 + 命令行指定 Prompt / SAM3 阈值 / pt 阈值
-    python run_pipeline.py --image-dir /path/to/images --out-dir /path/to/out \
-        --prompts wires --sam3-conf 0.3 --pt-conf 0.4 --pt-model /path/to/wire.pt
+    # SAM3 默认写到 out-dir 父目录/sam3/，多个 pt 任务（不同 --out-dir）可共用
+    python run_pipeline.py --image-dir /path/to/images --out-dir /path/to/total_hard_case/wire_segment \
+        --prompts wires --map wire=wires --sam3-conf 0.3 --pt-conf 0.4 --pt-model /path/to/wire.pt
 
 所有配置见 hc_config.py；命令行参数会覆盖其中对应项。
 """

@@ -60,10 +60,11 @@ def suppress_output():
 
 def resolve_batch_dirs():
     """
-    返回 (批次名, 输入目录, 输出目录)。
+    返回 (批次名, 输入目录, 任务输出目录, SAM3 共享目录)。
 
     输入目录：--image-dir（IMAGE_DIR）优先，否则 DATA_ROOT/BATCH_DATE（须为 date_YYYYMMDD）。
-    输出目录：--out-dir（OUT_DIR）优先，否则 OUTPUT_ROOT/{批次名}，批次名即输入文件夹名。
+    任务输出：--out-dir（OUT_DIR）优先，否则 OUTPUT_ROOT/{批次名}；放 pt 缓存与 hardcases。
+    SAM3 目录：--sam3-dir 优先；否则 out_dir 的父目录下的 sam3/（多个 pt 任务共用一份 SAM3）。
     """
     if cfg.IMAGE_DIR:
         image_dir = Path(cfg.IMAGE_DIR).expanduser().resolve()
@@ -81,12 +82,18 @@ def resolve_batch_dirs():
         output_dir = Path(cfg.OUT_DIR).expanduser().resolve()
     else:
         output_dir = (Path(cfg.OUTPUT_ROOT) / batch_name).expanduser().resolve()
-    return batch_name, image_dir, output_dir
+
+    if cfg.SAM3_DIR:
+        sam3_dir = Path(cfg.SAM3_DIR).expanduser().resolve()
+    else:
+        sam3_dir = (output_dir.parent / "sam3").resolve()
+
+    return batch_name, image_dir, output_dir, sam3_dir
 
 
 def check_cache_source(meta, image_dir, cache_path):
     """
-    缓存按相对路径索引。若输出目录曾用于另一个图像文件夹（例如两个文件夹同名），
+    缓存按相对路径索引。若目录曾用于另一个图像文件夹（例如两个文件夹同名），
     相对路径可能碰巧相同，导致静默用错缓存，这里直接报错。
     """
     cached = (meta or {}).get("image_dir")
@@ -96,7 +103,7 @@ def check_cache_source(meta, image_dir, cache_path):
             f"  缓存：{cache_path}\n"
             f"  缓存时的图像目录：{cached}\n"
             f"  当前图像目录：{image_dir}\n"
-            f"请用 --out-dir 指定新的输出目录。"
+            f"请换 --sam3-dir / --out-dir，或确认 --image-dir 与缓存一致。"
         )
 
 

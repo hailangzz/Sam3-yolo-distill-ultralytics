@@ -337,12 +337,16 @@ def write_csv(path, rows, fieldnames):
 
 def main():
     cfg.apply_cli()
-    batch_date, image_dir, output_dir = hc.resolve_batch_dirs()
+    batch_date, image_dir, output_dir, sam3_dir = hc.resolve_batch_dirs()
+    output_dir.mkdir(parents=True, exist_ok=True)
 
-    sam_path = hc.sam3_cache_path(output_dir)
+    sam_path = hc.sam3_cache_path(sam3_dir)
     pt_path = hc.pt_cache_path(output_dir)
     if not sam_path.exists():
-        raise FileNotFoundError(f"缺少 SAM3 缓存，请先运行阶段 1：{sam_path}")
+        raise FileNotFoundError(
+            f"缺少 SAM3 缓存，请先运行阶段 1：{sam_path}\n"
+            f"SAM3 共享目录默认是 --out-dir 的父目录下的 sam3/，也可用 --sam3-dir 指定。"
+        )
     if not pt_path.exists():
         raise FileNotFoundError(
             f"缺少 pt 缓存：{pt_path}\n"
@@ -364,6 +368,8 @@ def main():
 
     samples = hc.collect_samples(image_dir)
     print(f"[阶段3 比对] 批次：{batch_date}，样本：{len(samples)}")
+    print(f"SAM3 共享目录：{sam3_dir}")
+    print(f"任务输出目录：{output_dir}")
     print(f"pt 类别映射：{ {names[k]: v for k, v in class_map.items()} }")
     print(f"参与比对的 Prompt：{compared_prompts}")
     if annotation_only:
@@ -491,6 +497,8 @@ def main():
             "canvas_width": cfg.COMPARE_CANVAS_WIDTH,
         },
         "image_dir": str(image_dir),
+        "sam3_dir": str(sam3_dir),
+        "out_dir": str(output_dir),
         "text_prompts": cfg.TEXT_PROMPTS,
         "sam3_conf": cfg.SAM3_CONF,
         "samples": len(samples),

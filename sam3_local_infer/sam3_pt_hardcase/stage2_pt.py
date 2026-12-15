@@ -120,7 +120,7 @@ def predict_chunk(model, chunk):
 
 def main():
     cfg.apply_cli()
-    batch_date, image_dir, output_dir = hc.resolve_batch_dirs()
+    batch_date, image_dir, output_dir, sam3_dir = hc.resolve_batch_dirs()
     output_dir.mkdir(parents=True, exist_ok=True)
 
     samples = hc.collect_samples(image_dir)
@@ -134,6 +134,8 @@ def main():
     todo = [s for s in samples if s["rel"] not in cache]
 
     print(f"[阶段2 PT] 批次：{batch_date}")
+    print(f"任务输出目录：{output_dir}")
+    print(f"SAM3 共享目录（本阶段不用）：{sam3_dir}")
     print(f"样本：{len(samples)}，需要推理：{len(todo)}，已缓存：{len(samples) - len(todo)}")
     print(f"缓存：{cache_path}")
     for line in cfg.describe():

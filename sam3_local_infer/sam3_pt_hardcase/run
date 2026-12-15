@@ -1,5 +1,31 @@
 # 线材检测样本处理
+# 第一次直接跑
+python sam3_local_infer/sam3_pt_hardcase/run_pipeline.py \
+    --stages pt,compare \
+    --image-dir /data/database/aws_origin_sample/images/wire_detection/date_20261204 \
+    --out-dir   /data/database/aws_origin_sample/images/wire_detection/date_20261204/total_hard_case/wire_segment \
+    --prompts "rug or carpet on the ground" "Cables or wires on the ground" \
+              "Plastic sheets or plastic bags on the ground" "Liquid stains on the ground" \
+              "person" "Base for mobile standing sign on the ground" \
+    --map wire="Cables or wires on the ground" \
+    --sam3-conf 0.35 --pt-conf 0.65 \
+    --pt-model /home/chenkejing/PycharmProjects/ultralytics/runs/wire_seg_exp/yolov8s_wire_seg_v1_/weights/best.pt
 
+
+
+python sam3_local_infer/sam3_pt_hardcase/run_pipeline.py \
+    --stages pt,compare \
+    --image-dir /data/database/aws_origin_sample/images/wire_detection/date_20261204 \
+    --out-dir   /data/database/aws_origin_sample/images/wire_detection/date_20261204/total_hard_case/carpet_segment \
+    --prompts "rug or carpet on the ground" "Cables or wires on the ground" \
+              "Plastic sheets or plastic bags on the ground" "Liquid stains on the ground" \
+              "person" "Base for mobile standing sign on the ground" \
+    --map carpet="rug or carpet on the ground" \
+    --sam3-conf 0.35 --pt-conf 0.65 \
+    --pt-model /home/chenkejing/PycharmProjects/ultralytics/runs/my_carpet_seg_exp/yolov8s_carpet_seg_v1_8/weights/best.pt
+
+
+# 仅对比的话
 python sam3_local_infer/sam3_pt_hardcase/run_pipeline.py \
     --stages compare \
     --image-dir /data/database/aws_origin_sample/images/wire_detection/date_20261204 \
@@ -8,8 +34,5 @@ python sam3_local_infer/sam3_pt_hardcase/run_pipeline.py \
               "Plastic sheets or plastic bags on the ground" "Liquid stains on the ground" \
               "person" "Base for mobile standing sign on the ground" \
     --map wire="Cables or wires on the ground" \
-    --sam3-conf 0.35 --pt-conf 0.45 \
+    --sam3-conf 0.35 --pt-conf 0.65 \
     --pt-model /home/chenkejing/PycharmProjects/ultralytics/runs/wire_seg_exp/yolov8s_wire_seg_v1_/weights/best.pt
-
-
-

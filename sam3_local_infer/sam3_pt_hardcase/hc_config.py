@@ -36,8 +36,14 @@ BATCH_DATE = "date_20261204"
 # 会归入 "unknown" 桶。输出目录默认为 OUTPUT_ROOT/{该文件夹名}，也可用 OUT_DIR 直接指定。
 IMAGE_DIR = None
 
-# 直接指定输出目录（命令行 --out-dir），优先级高于 OUTPUT_ROOT/{批次名}
+# 本任务输出目录（命令行 --out-dir）：pt 缓存、hardcases、比对清单。
+# 不同 pt 模型用不同目录（如 wire_segment / carpet_segment），互不覆盖。
 OUT_DIR = None
+
+# 共享 SAM3 结果目录（命令行 --sam3-dir）：缓存、标签、target_info。
+# 多个 pt 任务可共用，避免重复推理。
+# 默认：若指定了 OUT_DIR，则为 OUT_DIR 父目录下的 sam3/；否则 OUTPUT_ROOT/{批次}/sam3/
+SAM3_DIR = None
 
 # 处理哪些设备预测桶；"unknown" 为不符合设备端目录结构的图像
 PROCESS_BUCKETS = ["exist", "middle", "null", "unknown"]
@@ -210,7 +216,14 @@ def apply_cli(argv=None):
 
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument("--image-dir", help="待预测的图像文件夹（递归扫描，任意目录结构）")
-    parser.add_argument("--out-dir", help="输出目录（默认 OUTPUT_ROOT/{图像文件夹名}）")
+    parser.add_argument(
+        "--out-dir",
+        help="本任务输出目录（pt 缓存 / hardcases / 比对清单；默认 OUTPUT_ROOT/{图像文件夹名}）",
+    )
+    parser.add_argument(
+        "--sam3-dir",
+        help="共享 SAM3 结果目录（默认：--out-dir 的父目录/sam3，便于多个 pt 任务复用）",
+    )
     parser.add_argument("--batch", help="批次目录名，如 date_20261204（等价于 DATA_ROOT/批次）")
     parser.add_argument("--data-root")
     parser.add_argument("--out-root")
@@ -244,6 +257,8 @@ def apply_cli(argv=None):
         module.IMAGE_DIR = Path(args.image_dir)
     if args.out_dir:
         module.OUT_DIR = Path(args.out_dir)
+    if args.sam3_dir:
+        module.SAM3_DIR = Path(args.sam3_dir)
     if args.batch:
         module.BATCH_DATE = args.batch
     if args.data_root:
@@ -320,8 +335,17 @@ def describe():
 
     m = sys.modules[__name__]
     source = f"--image-dir {m.IMAGE_DIR}" if m.IMAGE_DIR else f"{m.DATA_ROOT}/{m.BATCH_DATE}"
+    out = str(m.OUT_DIR) if m.OUT_DIR else f"{m.OUTPUT_ROOT}/{{批次名}}"
+    if m.SAM3_DIR:
+        sam3 = str(m.SAM3_DIR)
+    elif m.OUT_DIR:
+        sam3 = str(Path(m.OUT_DIR).expanduser().resolve().parent / "sam3")
+    else:
+        sam3 = "（默认：out-dir 父目录/sam3）"
     return [
         f"输入图像：{source}",
+        f"任务输出：{out}",
+        f"SAM3 共享目录：{sam3}",
         f"SAM3 Prompt：{m.TEXT_PROMPTS}",
         f"SAM3 阈值：推理/候选 {m.SAM3_CONF:g}/{m.SAM3_NEG_CONF:g}，确信 {m.SAM3_POS_CONF:g}",
         f"pt 阈值：{m.PT_CONF_THRES:g}（缓存下限 {m.PT_CACHE_CONF:g}）",
