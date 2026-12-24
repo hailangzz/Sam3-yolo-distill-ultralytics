@@ -500,7 +500,7 @@ def main():
 # ============================================================
 
 # 待标注图像文件夹
-ORIGIN_DIR = Path("/data/database/glassobstacleDetection/baidu_glassobstacle_images_2")
+ORIGIN_DIR = Path("/home/chenkejing/PycharmProjects/ultralytics/results/hand_exist_sample")
 
 IMAGE_DIR = ORIGIN_DIR / "images"
 # 标注文件输出目录
@@ -509,8 +509,7 @@ LABEL_OUTPUT_DIR = ORIGIN_DIR / "Sam3_auto_labels"
 
 # 文本 Prompt：类别 ID 按照列表顺序确定，从 0 开始
 TEXT_PROMPTS = [
-    "window with glass",
-    "door with glass",
+    "hand",
 ]
 
 # SAM3 confidence
